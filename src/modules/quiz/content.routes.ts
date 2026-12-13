@@ -2,7 +2,9 @@ import { FastifyInstance } from "fastify";
 import { EntityManager } from "typeorm";
 import { z } from "zod";
 import { AppDataSource } from "../../db/data-source";
-import { QuizGame, QuizQuestion, QuizQuestionMedia, QuizRound, QuizTheme } from "../../db/entities/quiz/quiz.entity";
+import {
+  QuizGame, QuizPunishment, QuizPunishmentCategory, QuizQuestion, QuizQuestionMedia, QuizRound, QuizSuperPunishment, QuizTheme,
+} from "../../db/entities/quiz/quiz.entity";
 import { QuizAuth } from "./auth";
 import { bearerAuth, idParams, notFound, pageParams, paginationQuery, validationError } from "./common";
 import { KIND_NAMES, KINDS, getKind } from "./kinds";
@@ -10,12 +12,35 @@ import { blocksSchema } from "./kinds/types";
 import { collectMediaIds, syncQuestionMedia } from "./media.service";
 import { assertGameEditable, loadGame, touchGame } from "./repo";
 import { ROUND_SETTINGS, ROUND_TYPES } from "./rounds";
-import { docSchema, parseWith, skipAjv } from "./validation";
+import { docSchema, parseWith, patchWith, skipAjv } from "./validation";
 import { kindSettingsDocs, roundSettingsDocs } from "./apiDocs";
 
 // ───────────────────────────── Схемы (zod) ─────────────────────────────
 
 const gameInput = z.object({ title: z.string().min(1).max(200), description: z.string().max(2000).default("") });
+const gameKind = z.enum(["standard", "na_slabo"]);
+/** kind задаётся только при создании: PATCH его не меняет */
+const newGameInput = gameInput.extend({ kind: gameKind.default("standard") });
+
+/** Супервопрос: options, ровно 4 варианта, ровно один верный */
+function assertSuperQuestion(q: { kind: string; settings: Record<string, any> }) {
+  const options = q.kind === "options" ? (q.settings.options as { isCorrect: boolean }[]) : null;
+  if (!options || options.length !== 4 || options.filter((o) => o.isCorrect).length !== 1) {
+    throw validationError("В раунде super нужен вопрос kind=options: ровно 4 варианта и ровно один верный");
+  }
+}
+
+/** Раунд super в игре один, в нём одна тема с одним вопросом */
+async function assertCanBeSuper(gameId: string, roundId: string | null) {
+  const other = await AppDataSource.manager.findOneBy(QuizRound, { gameId, type: "super" });
+  if (other && other.id !== roundId) throw validationError("Раунд super в игре может быть только один");
+  if (!roundId) return;
+  const themes = await AppDataSource.manager.find(QuizTheme, { where: { roundId } });
+  if (themes.length > 1) throw validationError("В раунде super должна быть одна тема");
+  const questions = themes.length ? await AppDataSource.manager.find(QuizQuestion, { where: { themeId: themes[0].id } }) : [];
+  if (questions.length > 1) throw validationError("В раунде super должен быть один вопрос");
+  questions.forEach(assertSuperQuestion);
+}
 
 const roundInput = z.object({
   title: z.string().min(1).max(200),
@@ -120,28 +145,32 @@ export async function quizContentRoutes(app: FastifyInstance, auth: QuizAuth) {
   // ── Игры ──
 
   app.get("/games", {
-    schema: { tags: ["Quiz Games"], summary: "Список игр (admin, host)", ...bearerAuth, querystring: { type: "object", properties: paginationQuery } },
+    schema: {
+      tags: ["Quiz Games"], summary: "Список игр (admin, host); ?kind=na_slabo — только игры «На слабо»", ...bearerAuth,
+      querystring: { type: "object", properties: { kind: { type: "string", enum: ["standard", "na_slabo"] }, ...paginationQuery } },
+    },
     preHandler: adminOrHost,
   }, async (request) => {
     const { limit, offset } = pageParams(request.query);
+    const { kind } = request.query as { kind?: "standard" | "na_slabo" };
     const items = await db().query(
-      `SELECT g.id, g.title, g.description, g."createdAt", g."updatedAt",
+      `SELECT g.id, g.title, g.description, g.kind, g."createdAt", g."updatedAt",
          (SELECT COUNT(*) FROM quiz_rounds r WHERE r."gameId" = g.id)::int AS "roundsCount",
          (SELECT COUNT(*) FROM quiz_questions q JOIN quiz_themes t ON t.id = q."themeId" JOIN quiz_rounds r ON r.id = t."roundId" WHERE r."gameId" = g.id)::int AS "questionsCount"
-       FROM quiz_games g ORDER BY g."updatedAt" DESC LIMIT $1 OFFSET $2`,
-      [limit, offset],
+       FROM quiz_games g ${kind ? "WHERE g.kind = $3" : ""} ORDER BY g."updatedAt" DESC LIMIT $1 OFFSET $2`,
+      [limit, offset, ...(kind ? [kind] : [])],
     );
-    return { items, total: await db().count(QuizGame) };
+    return { items, total: await db().count(QuizGame, { where: kind ? { kind } : {} }) };
   });
 
   app.post("/games", {
     ...skipAjv,
-    schema: { tags: ["Quiz Games"], summary: "Создать игру (admin)", ...bearerAuth, body: docSchema(gameInput) },
+    schema: { tags: ["Quiz Games"], summary: "Создать игру (admin); kind=na_slabo для «На слабо»", ...bearerAuth, body: docSchema(newGameInput) },
     preHandler: adminOnly,
   }, async (request, reply) => {
-    const body = parseWith(gameInput, request.body);
+    const body = parseWith(newGameInput, request.body);
     const game = await db().save(QuizGame, db().create(QuizGame, body));
-    return reply.status(201).send({ ...game, rounds: [] });
+    return reply.status(201).send({ ...game, rounds: [], punishmentCategories: [], superPunishments: [] });
   });
 
   app.get("/games/:id", {
@@ -162,7 +191,7 @@ export async function quizContentRoutes(app: FastifyInstance, auth: QuizAuth) {
     const game = await db().findOneBy(QuizGame, { id });
     if (!game) throw notFound("Игра");
     await assertGameEditable(id);
-    Object.assign(game, parseWith(gameInput.partial(), request.body));
+    Object.assign(game, patchWith(gameInput, request.body));
     return db().save(QuizGame, game);
   });
 
@@ -184,7 +213,16 @@ export async function quizContentRoutes(app: FastifyInstance, auth: QuizAuth) {
     const src = await loadGame((request.params as { id: string }).id);
     if (!src) throw notFound("Игра");
     const newId = await AppDataSource.transaction(async (em) => {
-      const game = await em.save(QuizGame, em.create(QuizGame, { title: `${src.title} (копия)`, description: src.description }));
+      const game = await em.save(QuizGame, em.create(QuizGame, { title: `${src.title} (копия)`, description: src.description, kind: src.kind }));
+      for (const c of src.punishmentCategories) {
+        const cat = await em.save(QuizPunishmentCategory, em.create(QuizPunishmentCategory, { gameId: game.id, order: c.order, title: c.title }));
+        for (const p of c.punishments) {
+          await em.save(QuizPunishment, em.create(QuizPunishment, { categoryId: cat.id, order: p.order, price: p.price, title: p.title, description: p.description, mediaId: p.mediaId }));
+        }
+      }
+      for (const p of src.superPunishments) {
+        await em.save(QuizSuperPunishment, em.create(QuizSuperPunishment, { gameId: game.id, order: p.order, price: p.price, title: p.title, description: p.description, mediaId: p.mediaId }));
+      }
       for (const r of src.rounds) {
         const round = await em.save(QuizRound, em.create(QuizRound, { gameId: game.id, order: r.order, title: r.title, description: r.description, type: r.type, settings: r.settings }));
         for (const t of r.themes) {
@@ -214,6 +252,7 @@ export async function quizContentRoutes(app: FastifyInstance, auth: QuizAuth) {
     if (!(await db().findOneBy(QuizGame, { id }))) throw notFound("Игра");
     await assertGameEditable(id);
     const body = validateRound(parseWith(roundInput, request.body));
+    if (body.type === "super") await assertCanBeSuper(id, null);
     const round = await AppDataSource.transaction(async (em) => {
       const r = await em.save(QuizRound, em.create(QuizRound, { ...body, gameId: id, order: await nextOrder(em, "quiz_rounds", "gameId", id) }));
       await touchGame(em, id);
@@ -228,8 +267,9 @@ export async function quizContentRoutes(app: FastifyInstance, auth: QuizAuth) {
     preHandler: adminOnly,
   }, async (request) => {
     const round = await gameOfRound((request.params as { id: string }).id);
-    const patch = parseWith(roundInput.partial(), request.body);
+    const patch = patchWith(roundInput, request.body);
     const merged = validateRound(roundInput.parse({ ...round, ...patch, settings: patch.settings ?? (patch.type && patch.type !== round.type ? {} : round.settings) }));
+    if (merged.type === "super") await assertCanBeSuper(round.gameId, round.id);
     Object.assign(round, merged);
     return AppDataSource.transaction(async (em) => {
       const saved = await em.save(QuizRound, round);
@@ -273,6 +313,9 @@ export async function quizContentRoutes(app: FastifyInstance, auth: QuizAuth) {
   }, async (request, reply) => {
     const round = await gameOfRound((request.params as { id: string }).id);
     const body = parseWith(themeInput, request.body);
+    if (round.type === "super" && (await db().count(QuizTheme, { where: { roundId: round.id } })) > 0) {
+      throw validationError("В раунде super должна быть одна тема");
+    }
     const theme = await AppDataSource.transaction(async (em) => {
       const t = await em.save(QuizTheme, em.create(QuizTheme, { roundId: round.id, title: body.title, order: await nextOrder(em, "quiz_themes", "roundId", round.id) }));
       await touchGame(em, round.gameId);
@@ -331,6 +374,10 @@ export async function quizContentRoutes(app: FastifyInstance, auth: QuizAuth) {
   }, async (request, reply) => {
     const { theme, round } = await gameOfTheme((request.params as { id: string }).id);
     const body = validateQuestion(parseWith(questionInput, request.body));
+    if (round.type === "super") {
+      if ((await db().count(QuizQuestion, { where: { themeId: theme.id } })) > 0) throw validationError("В раунде super должен быть один вопрос");
+      assertSuperQuestion(body);
+    }
     const created = await AppDataSource.transaction(async (em) => {
       const q = await em.save(QuizQuestion, em.create(QuizQuestion, { ...body, themeId: theme.id, order: await nextOrder(em, "quiz_questions", "themeId", theme.id) }));
       await syncQuestionMedia(em, q.id, collectMediaIds(body.content, body.answerContent, body.settings));
@@ -357,10 +404,11 @@ export async function quizContentRoutes(app: FastifyInstance, auth: QuizAuth) {
     const q = await db().findOneBy(QuizQuestion, { id: (request.params as { id: string }).id });
     if (!q) throw notFound("Вопрос");
     const { round } = await gameOfTheme(q.themeId);
-    const patch = parseWith(questionInput.partial(), request.body);
+    const patch = patchWith(questionInput, request.body);
     // при смене механики старые settings не переносятся
     const settings = patch.settings ?? (patch.kind && patch.kind !== q.kind ? {} : q.settings);
     const body = validateQuestion(questionInput.parse({ ...questionDto(q), ...patch, settings }));
+    if (round.type === "super") assertSuperQuestion(body);
     Object.assign(q, body);
     return AppDataSource.transaction(async (em) => {
       const saved = await em.save(QuizQuestion, q);

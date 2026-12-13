@@ -6,7 +6,9 @@ import { Entity, PrimaryGeneratedColumn, PrimaryColumn, Column, CreateDateColumn
 
 export type QuizRole = "admin" | "host";
 export type QuizMediaType = "image" | "audio" | "video";
-export type QuizRoundType = "standard" | "final";
+export type QuizRoundType = "standard" | "final" | "super";
+/** standard — «Своя игра»; na_slabo — шоу «На слабо» (с наказаниями) */
+export type QuizGameKind = "standard" | "na_slabo";
 export type QuizSessionStatus =
   | "idle"
   | "intro"
@@ -15,8 +17,20 @@ export type QuizSessionStatus =
   | "question_shown"
   | "timer_running"
   | "answer_revealed"
+  | "punishment_board"
+  | "punishment_shown"
   | "finished";
-export type QuizScoreKind = "correct" | "wrong" | "bonus" | "penalty" | "manual";
+export type QuizScoreKind = "correct" | "wrong" | "bonus" | "penalty" | "manual" | "punishment";
+
+export interface QuizPunishmentState {
+  /** кого наказываем */
+  participantId: string | null;
+  /** вопрос, за который наказывают */
+  forQuestionId: string | null;
+  /** открытая карточка (null — на экране поле наказаний) */
+  punishmentId: string | null;
+  kind: "regular" | "super";
+}
 
 export interface QuizRoundState {
   /** выбранные финалисты (раунд final); null — ещё не выбраны */
@@ -53,8 +67,51 @@ export class QuizGame {
   @PrimaryGeneratedColumn("uuid") id!: string;
   @Column({ type: "varchar" }) title!: string;
   @Column({ type: "text", default: "" }) description!: string;
+  @Column({ type: "varchar", default: "standard" }) kind!: QuizGameKind;
   @CreateDateColumn({ type: "timestamptz" }) createdAt!: Date;
   @UpdateDateColumn({ type: "timestamptz" }) updatedAt!: Date;
+}
+
+@Entity("quiz_punishment_categories")
+export class QuizPunishmentCategory {
+  @PrimaryGeneratedColumn("uuid") id!: string;
+  @Column({ type: "uuid" }) gameId!: string;
+  @Column({ type: "int", default: 0 }) order!: number;
+  @Column({ type: "varchar" }) title!: string;
+  @CreateDateColumn({ type: "timestamptz" }) createdAt!: Date;
+  @UpdateDateColumn({ type: "timestamptz" }) updatedAt!: Date;
+}
+
+@Entity("quiz_punishments")
+export class QuizPunishment {
+  @PrimaryGeneratedColumn("uuid") id!: string;
+  @Column({ type: "uuid" }) categoryId!: string;
+  @Column({ type: "int", default: 0 }) order!: number;
+  @Column({ type: "int" }) price!: number;
+  @Column({ type: "varchar" }) title!: string;
+  @Column({ type: "text", default: "" }) description!: string;
+  @Column({ type: "uuid", nullable: true }) mediaId!: string | null;
+  @CreateDateColumn({ type: "timestamptz" }) createdAt!: Date;
+  @UpdateDateColumn({ type: "timestamptz" }) updatedAt!: Date;
+}
+
+@Entity("quiz_super_punishments")
+export class QuizSuperPunishment {
+  @PrimaryGeneratedColumn("uuid") id!: string;
+  @Column({ type: "uuid" }) gameId!: string;
+  @Column({ type: "int", default: 0 }) order!: number;
+  @Column({ type: "varchar" }) title!: string;
+  @Column({ type: "text", default: "" }) description!: string;
+  @Column({ type: "uuid", nullable: true }) mediaId!: string | null;
+  @Column({ type: "int", nullable: true }) price!: number | null;
+  @CreateDateColumn({ type: "timestamptz" }) createdAt!: Date;
+  @UpdateDateColumn({ type: "timestamptz" }) updatedAt!: Date;
+}
+
+@Entity("quiz_session_played_punishments")
+export class QuizSessionPlayedPunishment {
+  @PrimaryColumn({ type: "uuid" }) sessionId!: string;
+  @PrimaryColumn({ type: "uuid" }) punishmentId!: string;
 }
 
 @Entity("quiz_rounds")
@@ -127,6 +184,7 @@ export class QuizSession {
   @Column({ type: "timestamptz", nullable: true }) timerEndsAt!: Date | null;
   /** состояние текущего раунда: финалисты и вычеркнутые темы */
   @Column({ type: "jsonb", default: () => `'{"finalists":null,"eliminatedThemeIds":[]}'` }) roundState!: QuizRoundState;
+  @Column({ type: "jsonb", nullable: true }) punishment!: QuizPunishmentState | null;
   @Column({ type: "varchar", unique: true }) screenToken!: string;
   @Column({ type: "int", default: 0 }) version!: number;
   @Column({ type: "timestamptz", nullable: true }) startedAt!: Date | null;
@@ -179,6 +237,7 @@ export class QuizScoreEvent {
   @Column({ type: "int" }) delta!: number;
   @Column({ type: "text", nullable: true }) reason!: string | null;
   @Column({ type: "uuid", nullable: true }) questionId!: string | null;
+  @Column({ type: "uuid", nullable: true }) punishmentId!: string | null;
   @Column({ type: "boolean", default: false }) voided!: boolean;
   @Column({ type: "uuid", nullable: true }) createdBy!: string | null;
   @CreateDateColumn({ type: "timestamptz" }) createdAt!: Date;

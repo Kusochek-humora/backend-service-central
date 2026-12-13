@@ -48,10 +48,38 @@ export interface RoundModel {
   themes: ThemeModel[];
 }
 
+export interface PunishmentModel {
+  id: string;
+  order: number;
+  price: number;
+  title: string;
+  description: string;
+  mediaId: string | null;
+}
+
+export interface SuperPunishmentModel {
+  id: string;
+  order: number;
+  price: number | null;
+  title: string;
+  description: string;
+  mediaId: string | null;
+}
+
 export interface GameModel {
   id: string;
   title: string;
   rounds: RoundModel[];
+  /** «На слабо»: поле наказаний */
+  punishmentCategories?: { id: string; order: number; title: string; punishments: PunishmentModel[] }[];
+  superPunishments?: SuperPunishmentModel[];
+}
+
+export interface PunishmentState {
+  participantId: string | null;
+  forQuestionId: string | null;
+  punishmentId: string | null;
+  kind: "regular" | "super";
 }
 
 export interface RoundState {
@@ -71,6 +99,10 @@ export interface EngineState {
   questionStates: Record<string, Record<string, any>>;
   /** сыгранные вопросы (session_played_questions) */
   played: string[];
+  /** текущее наказание («На слабо»), null вне статусов punishment_* */
+  punishment: PunishmentState | null;
+  /** сыгранные наказания, обычные и супер */
+  playedPunishments: string[];
 }
 
 export interface EngineContext {
@@ -97,7 +129,10 @@ export type EngineErrorCode =
   | "PARTICIPANT_NOT_FOUND"
   | "NO_TIMER"
   | "NOT_READY"
-  | "NO_FINALISTS";
+  | "NO_FINALISTS"
+  | "NOT_PLAYED"
+  | "PUNISHMENT_NOT_FOUND"
+  | "NO_MORE_PUNISHMENTS";
 
 export type EngineResult =
   | { ok: true; state: EngineState }
@@ -112,7 +147,17 @@ export const initialState = (): EngineState => ({
   roundState: { finalists: null, eliminatedThemeIds: [] },
   questionStates: {},
   played: [],
+  punishment: null,
+  playedPunishments: [],
 });
+
+export const regularPunishments = (g: GameModel) => (g.punishmentCategories ?? []).flatMap((c) => c.punishments);
+
+export function findPunishment(g: GameModel, p: PunishmentState) {
+  if (!p.punishmentId) return null;
+  const list: (PunishmentModel | SuperPunishmentModel)[] = p.kind === "super" ? g.superPunishments ?? [] : regularPunishments(g);
+  return list.find((x) => x.id === p.punishmentId) ?? null;
+}
 
 const fail = (code: EngineErrorCode, message: string, details?: Record<string, unknown>): EngineResult => ({
   ok: false, code, message, ...(details ? { details } : {}),
@@ -166,7 +211,10 @@ interface Transition {
   apply: Apply;
 }
 
-const ALL_BUT_IDLE: SessionStatus[] = ["intro", "round_intro", "board", "question_shown", "timer_running", "answer_revealed", "finished"];
+const ALL_BUT_IDLE: SessionStatus[] = [
+  "intro", "round_intro", "board", "question_shown", "timer_running", "answer_revealed", "punishment_board", "punishment_shown", "finished",
+];
+const WITH_QUESTION: SessionStatus[] = ["question_shown", "timer_running", "answer_revealed"];
 
 const startApply: Apply = (s, _p, c) =>
   c.game.rounds.length === 0 ? fail("NO_ROUNDS", "В игре нет раундов") : ok({ ...s });
@@ -198,7 +246,81 @@ const gotoRoundApply: Apply = (s, payload, c) => {
   });
 };
 
-const showBoardApply: Apply = (s) => ok({ ...s, currentQuestionId: null, activeParticipantId: null, timerEndsAt: null });
+const showBoardApply: Apply = (s) => ok({ ...s, currentQuestionId: null, activeParticipantId: null, timerEndsAt: null, punishment: null });
+
+// ───── «На слабо»: наказания и камбэк ─────
+
+const openPunishmentsApply: Apply = (s, payload, c) => {
+  const parsed = z.object({ participantId: z.uuid().optional() }).safeParse(payload ?? {});
+  if (!parsed.success) return zodFail(parsed.error);
+  if (currentRound(s, c.game)?.type === "super") {
+    return fail("INVALID_TRANSITION", "В раунде super вместо наказаний открывают супернаказание (open_super_punishment)");
+  }
+  const who = parsed.data.participantId ?? s.activeParticipantId;
+  if (who && !c.players.some((p) => p.id === who)) return fail("PARTICIPANT_NOT_FOUND", "Этого игрока нет в сессии");
+  return ok({
+    ...s,
+    activeParticipantId: who,
+    punishment: { participantId: who, forQuestionId: s.currentQuestionId, punishmentId: null, kind: "regular" },
+    currentQuestionId: null,
+    timerEndsAt: null,
+  });
+};
+
+const openPunishmentApply: Apply = (s, payload, c) => {
+  const parsed = z.object({ punishmentId: z.uuid() }).safeParse(payload);
+  if (!parsed.success) return zodFail(parsed.error);
+  const id = parsed.data.punishmentId;
+  if (!regularPunishments(c.game).some((p) => p.id === id)) return fail("PUNISHMENT_NOT_FOUND", "Наказание не найдено в этой игре");
+  if (s.playedPunishments.includes(id)) return fail("ALREADY_PLAYED", "Это наказание уже сыграно");
+  return ok({
+    ...s,
+    punishment: { participantId: s.activeParticipantId, forQuestionId: null, ...s.punishment, punishmentId: id, kind: "regular" },
+    playedPunishments: [...s.playedPunishments, id],
+  });
+};
+
+const openSuperPunishmentApply: Apply = (s, payload, c) => {
+  const parsed = z.object({ punishmentId: z.uuid().optional() }).safeParse(payload ?? {});
+  if (!parsed.success) return zodFail(parsed.error);
+  if (currentRound(s, c.game)?.type !== "super") return fail("INVALID_TRANSITION", "Супернаказание открывают только в раунде super");
+  const all = c.game.superPunishments ?? [];
+  let id = parsed.data.punishmentId;
+  if (id) {
+    if (!all.some((p) => p.id === id)) return fail("PUNISHMENT_NOT_FOUND", "Супернаказание не найдено в этой игре");
+    if (s.playedPunishments.includes(id)) return fail("ALREADY_PLAYED", "Это супернаказание уже сыграно");
+  } else {
+    const left = all.filter((p) => !s.playedPunishments.includes(p.id));
+    if (left.length === 0) return fail("NO_MORE_PUNISHMENTS", "Несыгранных супернаказаний не осталось");
+    id = left[c.seed % left.length].id;
+  }
+  return ok({
+    ...s,
+    punishment: { participantId: s.activeParticipantId, forQuestionId: s.currentQuestionId, punishmentId: id, kind: "super" },
+    playedPunishments: [...s.playedPunishments, id],
+    currentQuestionId: null,
+    timerEndsAt: null,
+  });
+};
+
+const restoreQuestionApply: Apply = (s, payload, c) => {
+  const parsed = z.object({ questionId: z.uuid() }).safeParse(payload);
+  if (!parsed.success) return zodFail(parsed.error);
+  const id = parsed.data.questionId;
+  if (!findQuestion(c.game, id)) return fail("QUESTION_NOT_FOUND", "Вопрос не найден в этой игре");
+  if (s.currentQuestionId === id) return fail("INVALID_TRANSITION", "Вопрос сейчас открыт");
+  if (!s.played.includes(id)) return fail("NOT_PLAYED", "Этот вопрос ещё не сыгран");
+  const { [id]: _removed, ...questionStates } = s.questionStates;
+  return ok({ ...s, played: s.played.filter((x) => x !== id), questionStates });
+};
+
+const restorePunishmentApply: Apply = (s, payload) => {
+  const parsed = z.object({ punishmentId: z.uuid() }).safeParse(payload);
+  if (!parsed.success) return zodFail(parsed.error);
+  const id = parsed.data.punishmentId;
+  if (!s.playedPunishments.includes(id)) return fail("NOT_PLAYED", "Это наказание ещё не сыграно");
+  return ok({ ...s, playedPunishments: s.playedPunishments.filter((x) => x !== id) });
+};
 
 const openQuestionApply: Apply = (s, payload, c) => {
   const parsed = z.object({ questionId: z.uuid() }).safeParse(payload);
@@ -259,7 +381,9 @@ const setActiveApply: Apply = (s, payload, c) => {
   if (!parsed.success) return zodFail(parsed.error);
   const id = parsed.data.participantId;
   if (id && !c.players.some((p) => p.id === id)) return fail("PARTICIPANT_NOT_FOUND", "Этого игрока нет в сессии");
-  return ok({ ...s, activeParticipantId: id });
+  // на поле наказаний смена активного игрока меняет и того, кого наказывают
+  const punishment = s.status === "punishment_board" && s.punishment ? { ...s.punishment, participantId: id } : s.punishment;
+  return ok({ ...s, activeParticipantId: id, punishment });
 };
 
 const finishApply: Apply = (s) => ok({ ...s, timerEndsAt: null });
@@ -305,15 +429,20 @@ export const TRANSITIONS: Record<string, Transition> = {
   start:            { from: ["idle"], to: "intro", apply: startApply },
   next_round:       { from: ["intro", "board"], to: "round_intro", apply: nextRoundApply },
   goto_round:       { from: ["intro", "round_intro", "board"], to: "round_intro", apply: gotoRoundApply },
-  show_board:       { from: ["round_intro", "answer_revealed"], to: "board", apply: showBoardApply },
+  show_board:       { from: ["round_intro", "answer_revealed", "punishment_board", "punishment_shown"], to: "board", apply: showBoardApply },
   open_question:    { from: ["board"], to: "question_shown", apply: openQuestionApply },
   start_timer:      { from: ["question_shown"], to: "timer_running", apply: startTimerApply },
   reveal_answer:    { from: ["question_shown", "timer_running"], to: "answer_revealed", apply: revealAnswerApply },
-  set_active:       { from: ["board", "question_shown", "timer_running", "answer_revealed"], to: "same", apply: setActiveApply },
+  set_active:       { from: ["board", "question_shown", "timer_running", "answer_revealed", "punishment_board"], to: "same", apply: setActiveApply },
   finish:           { from: ALL_BUT_IDLE, to: "finished", apply: finishApply },
   begin_play:       { from: ["question_shown"], to: "same", apply: beginPlayApply },
   select_finalists: { from: ["round_intro", "board"], to: "same", apply: selectFinalistsApply },
   eliminate_theme:  { from: ["board"], to: "same", apply: eliminateThemeApply },
+  open_punishments:      { from: WITH_QUESTION, to: "punishment_board", apply: openPunishmentsApply },
+  open_punishment:       { from: ["punishment_board"], to: "punishment_shown", apply: openPunishmentApply },
+  open_super_punishment: { from: WITH_QUESTION, to: "punishment_shown", apply: openSuperPunishmentApply },
+  restore_question:      { from: ["board", "round_intro"], to: "same", apply: restoreQuestionApply },
+  restore_punishment:    { from: ["board", "punishment_board"], to: "same", apply: restorePunishmentApply },
 };
 
 export const CORE_COMMANDS = Object.keys(TRANSITIONS);

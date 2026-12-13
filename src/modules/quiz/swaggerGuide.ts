@@ -92,6 +92,20 @@ export const quizSwaggerTags = [
 Коды закрытия: \`4401\` — неверный токен, \`4404\` — сессия не найдена, \`4410\` — сессия закрыта. Клиент **отбрасывает сообщения с \`version\` меньше уже показанной**. После \`finish\` соединение не закрывается.
 `,
   },
+  {
+    name: "Quiz: На слабо",
+    description: `
+## Шоу «На слабо»
+
+Тот же API, что и у «Своей игры», плюс наказания. Игры различаются полем \`kind\`: \`POST /api/games { kind: "na_slabo" }\`, \`GET /api/games?kind=na_slabo\`.
+
+**Ход:** не ответил на вопрос → \`open_punishments {participantId?}\` (статус \`punishment_board\`) → \`open_punishment {punishmentId}\` (\`punishment_shown\`) → выполнил: \`POST /scores { kind: "punishment", delta, punishmentId }\` → \`show_board\`.
+**Супераунд** (\`round.type = "super"\`): один вопрос на 4 варианта; не ответили → \`open_super_punishment\`.
+**Камбэк:** \`restore_question\`, \`restore_punishment\`.
+Экран на поле наказаний видит только цены и \`played\`; название и описание — только в \`punishment_shown\`. Подробно: \`NA_SLABO_API.md\`.
+`,
+  },
+  { name: "Quiz Punishments", description: "«На слабо»: категории наказаний, наказания и супернаказания (admin)." },
   { name: "Quiz Auth", description: "Вход, текущий пользователь, управление пользователями квиза (admin)." },
   { name: "Quiz Media", description: "Загрузка и удаление картинок, аудио и видео." },
   { name: "Quiz Participants", description: "Справочник игроков: имя, цвет, фото (photoMediaId), стартовый балл по умолчанию." },

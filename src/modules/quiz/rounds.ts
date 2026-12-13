@@ -13,8 +13,11 @@ export const finalRoundSettings = z.object({
 });
 export type FinalSettings = z.infer<typeof finalRoundSettings>;
 
-export const ROUND_SETTINGS = { standard: standardRoundSettings, final: finalRoundSettings } as const;
-export const ROUND_TYPES = ["standard", "final"] as const;
+/** super («На слабо»): одна тема, один вопрос options на 4 варианта; без ставок и финалистов */
+export const superRoundSettings = z.object({});
+
+export const ROUND_SETTINGS = { standard: standardRoundSettings, final: finalRoundSettings, super: superRoundSettings } as const;
+export const ROUND_TYPES = ["standard", "final", "super"] as const;
 export type RoundType = (typeof ROUND_TYPES)[number];
 
 /**

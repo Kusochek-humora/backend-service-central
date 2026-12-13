@@ -6,6 +6,7 @@ import { QUIZ_UPLOAD_DIR, quizErrorHandler } from "./common";
 import { quizContentRoutes } from "./content.routes";
 import { quizMediaRoutes } from "./media.routes";
 import { quizParticipantsRoutes } from "./participants.routes";
+import { quizPunishmentRoutes } from "./punishments.routes";
 import { quizSessionRoutes } from "./sessions.routes";
 import { quizWsRoutes } from "./ws.routes";
 
@@ -30,6 +31,7 @@ export async function quizPlugin(app: FastifyInstance) {
     await quizContentRoutes(api, auth);
     await quizMediaRoutes(api, auth);
     await quizParticipantsRoutes(api, auth);
+    await quizPunishmentRoutes(api, auth);
     await quizSessionRoutes(api, auth);
   }, { prefix: "/api" });
 

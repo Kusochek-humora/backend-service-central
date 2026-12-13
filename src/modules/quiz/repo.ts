@@ -1,10 +1,12 @@
 import { EntityManager, In } from "typeorm";
 import { AppDataSource } from "../../db/data-source";
-import { QuizGame, QuizQuestion, QuizRound, QuizSession, QuizTheme } from "../../db/entities/quiz/quiz.entity";
+import {
+  QuizGame, QuizGameKind, QuizPunishment, QuizPunishmentCategory, QuizQuestion, QuizRound, QuizSession, QuizSuperPunishment, QuizTheme,
+} from "../../db/entities/quiz/quiz.entity";
 import { ApiError } from "./common";
 import { GameModel } from "./engine";
 
-export type FullGame = GameModel & { description: string; createdAt: Date; updatedAt: Date };
+export type FullGame = Required<GameModel> & { kind: QuizGameKind; description: string; createdAt: Date; updatedAt: Date };
 
 /**
  * Игра целиком: раунды (по order) → темы (по order) → вопросы (по цене по возрастанию, затем по order).
@@ -21,8 +23,16 @@ export async function loadGame(gameId: string, em: EntityManager = AppDataSource
     ? await em.find(QuizQuestion, { where: { themeId: In(themeIds) }, order: { price: "ASC", order: "ASC", createdAt: "ASC" } })
     : [];
 
+  const categories = await em.find(QuizPunishmentCategory, { where: { gameId }, order: { order: "ASC", createdAt: "ASC" } });
+  const punishments = categories.length
+    ? await em.find(QuizPunishment, { where: { categoryId: In(categories.map((c) => c.id)) }, order: { order: "ASC", price: "ASC" } })
+    : [];
+  const superPunishments = await em.find(QuizSuperPunishment, { where: { gameId }, order: { order: "ASC", createdAt: "ASC" } });
+
   return {
-    id: game.id, title: game.title, description: game.description, createdAt: game.createdAt, updatedAt: game.updatedAt,
+    id: game.id, title: game.title, description: game.description, kind: game.kind, createdAt: game.createdAt, updatedAt: game.updatedAt,
+    punishmentCategories: categories.map((c) => ({ ...c, punishments: punishments.filter((p) => p.categoryId === c.id) })),
+    superPunishments,
     rounds: rounds.map((r) => ({
       ...r,
       themes: themes.filter((t) => t.roundId === r.id).map((t) => ({ ...t, questions: questions.filter((q) => q.themeId === t.id) })),

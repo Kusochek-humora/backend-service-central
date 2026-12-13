@@ -12,6 +12,7 @@ import { getKind } from "../../modules/quiz/kinds";
 import { syncQuestionMedia } from "../../modules/quiz/media.service";
 import { collectMediaIds } from "../../modules/quiz/mediaIds";
 import { QUIZ_UPLOAD_DIR } from "../../modules/quiz/common";
+import { seedNaSlabo } from "./seed-na-slabo";
 
 // Использование:
 //   QUIZ_ADMIN_LOGIN=admin QUIZ_ADMIN_PASSWORD=секрет12 npm run seed:quiz
@@ -23,22 +24,22 @@ const text = (t: string) => [{ type: "text" as const, text: t }];
 async function main() {
   const login = process.env.QUIZ_ADMIN_LOGIN || process.env.ADMIN_LOGIN;
   const password = process.env.QUIZ_ADMIN_PASSWORD || process.env.ADMIN_PASSWORD;
-  if (!login || !password || password.length < 8) {
-    throw new Error("Задайте QUIZ_ADMIN_LOGIN и QUIZ_ADMIN_PASSWORD (минимум 8 символов)");
-  }
-
   await AppDataSource.initialize();
   const em = AppDataSource.manager;
 
-  if (await em.findOneBy(QuizUser, { login })) {
+  if (!login || !password || password.length < 8) {
+    console.log("QUIZ_ADMIN_LOGIN / QUIZ_ADMIN_PASSWORD (от 8 символов) не заданы: админа не создаю, только демо-игры");
+  } else if (await em.findOneBy(QuizUser, { login })) {
     console.log(`Админ "${login}" уже существует, пропускаю`);
   } else {
     await em.save(QuizUser, em.create(QuizUser, { login, role: "admin", passwordHash: await bcrypt.hash(password, 10) }));
     console.log(`Админ "${login}" создан`);
   }
 
-  if ((await em.count(QuizGame)) > 0) {
-    console.log("Игры уже есть, демо-игру не создаю");
+  await seedNaSlabo(em);
+
+  if ((await em.count(QuizGame, { where: { kind: "standard" } })) > 0) {
+    console.log("Игры «Своя игра» уже есть, демо не создаю");
     return;
   }
 

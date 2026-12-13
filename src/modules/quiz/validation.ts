@@ -13,6 +13,16 @@ export function parseWith<T>(schema: ZodType<T>, data: unknown, prefix = ""): T 
   return r.data;
 }
 
+/**
+ * Разбор тела PATCH: только реально присланные поля.
+ * Важно: в zod schema.partial() сохраняет default(), и без фильтра PATCH { title } затирал бы остальные поля.
+ */
+export function patchWith<T extends z.ZodObject>(schema: T, data: unknown): Partial<z.infer<T>> {
+  const parsed = parseWith(schema.partial() as unknown as ZodType<Record<string, unknown>>, data);
+  const sent = new Set(Object.keys((data ?? {}) as object));
+  return Object.fromEntries(Object.entries(parsed).filter(([k]) => sent.has(k))) as Partial<z.infer<T>>;
+}
+
 /** JSON-схема из zod для OpenAPI (без служебного $schema); при невозможности — свободный объект */
 export function docSchema(schema: ZodType, io: "input" | "output" = "input"): Record<string, any> {
   try {

@@ -22,10 +22,11 @@ const commandInput = z.object({
 });
 const scoreInput = z.object({
   participantId: z.uuid(),
-  kind: z.enum(["correct", "wrong", "bonus", "penalty", "manual"]),
+  kind: z.enum(["correct", "wrong", "bonus", "penalty", "manual", "punishment"]),
   delta: z.number().int().refine((n) => n !== 0, "delta не может быть 0"),
   reason: z.string().max(500).nullish(),
   questionId: z.uuid().nullish(),
+  punishmentId: z.uuid().nullish(),
   expectedVersion,
 });
 const scoreSetInput = z.object({ participantId: z.uuid(), total: z.number().int(), reason: z.string().max(500).nullish(), expectedVersion });
@@ -140,7 +141,7 @@ export async function quizSessionRoutes(app: FastifyInstance, auth: QuizAuth) {
     const { id } = request.params as { id: string };
     if (!(await Sessions().findOneBy({ id }))) throw notFound("Сессия");
     const items = await AppDataSource.query(
-      `SELECT e.id, e."participantId", p.name AS "participantName", e.kind, e.delta, e.reason, e."questionId", e.voided, e."createdBy", e."createdAt"
+      `SELECT e.id, e."participantId", p.name AS "participantName", e.kind, e.delta, e.reason, e."questionId", e."punishmentId", e.voided, e."createdBy", e."createdAt"
        FROM quiz_score_events e LEFT JOIN quiz_participants p ON p.id = e."participantId"
        WHERE e."sessionId" = $1 ORDER BY e."createdAt" DESC`,
       [id],

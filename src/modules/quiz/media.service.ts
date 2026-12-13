@@ -45,7 +45,9 @@ export async function requireImage(id: string | null | undefined, em: EntityMana
 export async function isMediaUsed(mediaId: string, em: EntityManager = AppDataSource.manager): Promise<boolean> {
   const [{ n }] = await em.query(
     `SELECT (SELECT COUNT(*) FROM quiz_question_media WHERE "mediaId" = $1)
-          + (SELECT COUNT(*) FROM quiz_participants WHERE "photoMediaId" = $1) AS n`,
+          + (SELECT COUNT(*) FROM quiz_participants WHERE "photoMediaId" = $1)
+          + (SELECT COUNT(*) FROM quiz_punishments WHERE "mediaId" = $1)
+          + (SELECT COUNT(*) FROM quiz_super_punishments WHERE "mediaId" = $1) AS n`,
     [mediaId],
   );
   return Number(n) > 0;

@@ -69,8 +69,14 @@ before(async () => {
   await AppDataSource.initialize();
   db = AppDataSource;
   const qr = AppDataSource.createQueryRunner();
+  const { AddNaSlabo1785700000000 } = await import("../../src/db/migrations/1785700000000-AddNaSlabo");
+  for (const table of ["quiz_session_played_punishments", "quiz_super_punishments", "quiz_punishments", "quiz_punishment_categories"]) {
+    await qr.query(`DROP TABLE IF EXISTS "${table}"`);
+  }
   await new CreateQuizTables1785400000000().down(qr);
   await new CreateQuizTables1785400000000().up(qr);
+  await new AddNaSlabo1785700000000().up(qr);
+  await new AddNaSlabo1785700000000().up(qr); // повторный накат безопасен
   await qr.release();
 
   app = fastify({ logger: false, bodyLimit: 10 * 1024 * 1024, connectionTimeout: 30000, requestTimeout: 300000 });
@@ -663,4 +669,172 @@ t("OpenAPI /docs/json содержит снимок, команды и settings 
   assert.ok(guide && guide.description.includes('cat_in_bag'), 'в Swagger нет руководства по механикам');
   assert.ok(spec.tags.some((t: any) => t.name === 'Quiz: ход игры и WebSocket' && t.description.includes('4401')));
   assert.ok(spec.components?.schemas?.QuizSnapshot, 'components: ' + Object.keys(spec.components?.schemas ?? {}).join(','));
+});
+
+// ───────────────────────── PATCH не затирает поля ─────────────────────────
+
+t("PATCH с одним полем не сбрасывает остальные (игра, раунд, вопрос, игрок)", async () => {
+  const g = ok(await api("POST", "/api/games", { title: "P", description: "описание" }), 201);
+  assert.equal(ok(await api("PATCH", `/api/games/${g.id}`, { title: "P2" })).description, "описание");
+
+  const r = ok(await api("POST", `/api/games/${g.id}/rounds`, { title: "Ф", description: "d", type: "final", settings: { finalists: 3, mode: "elimination" } }), 201);
+  const r2 = ok(await api("PATCH", `/api/rounds/${r.id}`, { title: "Ф2" }));
+  assert.equal(r2.type, "final");
+  assert.equal(r2.description, "d");
+  assert.deepEqual(r2.settings, { finalists: 3, mode: "elimination" });
+
+  const th = ok(await api("POST", `/api/rounds/${r.id}/themes`, { title: "т" }), 201);
+  const q = ok(await api("POST", `/api/themes/${th.id}/questions`, { price: 100, kind: "hints", settings: { penaltyPerHint: 5, hints: [{ text: "h" }] }, content: text1("q"), answerContent: text1("a"), comment: "заметка", timeLimitSec: 30 }), 201);
+  const q2 = ok(await api("PATCH", `/api/questions/${q.id}`, { price: 200 }));
+  assert.equal(q2.kind, "hints");
+  assert.equal(q2.settings.penaltyPerHint, 5);
+  assert.equal(q2.comment, "заметка");
+  assert.equal(q2.timeLimitSec, 30);
+
+  const p = ok(await api("POST", "/api/participants", { name: "Ц", color: "#ff00ff", defaultStartScore: 70 }), 201);
+  const p2 = ok(await api("PATCH", `/api/participants/${p.id}`, { name: "Ц2" }));
+  assert.equal(p2.color, "#ff00ff");
+  assert.equal(p2.defaultStartScore, 70);
+  ok(await api("DELETE", `/api/games/${g.id}`));
+});
+
+// ───────────────────────── «На слабо» ─────────────────────────
+
+let ns: any;
+const NS: Record<string, any> = {};
+const four = { options: ["a", "b", "c", "d"].map((id, i) => ({ id, text: id, isCorrect: i === 0 })) };
+
+t("«На слабо»: kind игры, наказания, раунд super и его ограничения", async () => {
+  ns = ok(await api("POST", "/api/games", { title: "НС", kind: "na_slabo" }), 201);
+  assert.equal(ns.kind, "na_slabo");
+  assert.equal(ok(await api("PATCH", `/api/games/${ns.id}`, { title: "На слабо", kind: "standard" })).kind, "na_slabo"); // PATCH не меняет kind
+  const only = ok(await api("GET", "/api/games?kind=na_slabo"));
+  assert.deepEqual(only.items.map((x: any) => x.id), [ns.id]);
+  assert.equal(only.total, 1);
+  assert.ok(ok(await api("GET", "/api/games?limit=200")).total > 1);
+
+  const r = ok(await api("POST", `/api/games/${ns.id}/rounds`, { title: "Поле" }), 201);
+  const th = ok(await api("POST", `/api/rounds/${r.id}/themes`, { title: "Тема" }), 201);
+  const mk = async (price: number) => ok(await api("POST", `/api/themes/${th.id}/questions`, { price, content: text1(`в${price}`), answerContent: text1("о"), timeLimitSec: 20 }), 201);
+  NS.q100 = await mk(100); NS.q500 = await mk(500);
+
+  const sr = ok(await api("POST", `/api/games/${ns.id}/rounds`, { title: "Супер", type: "super" }), 201);
+  NS.superRound = sr;
+  err(await api("POST", `/api/games/${ns.id}/rounds`, { title: "Ещё", type: "super" }), 422);
+  err(await api("PATCH", `/api/rounds/${r.id}`, { type: "super" }), 422);
+  const st = ok(await api("POST", `/api/rounds/${sr.id}/themes`, { title: "С" }), 201);
+  err(await api("POST", `/api/rounds/${sr.id}/themes`, { title: "С2" }), 422);
+  const body = (kind: string, settings: object) => ({ price: 1000, kind, settings, content: text1("супер?"), answerContent: text1("a") });
+  err(await api("POST", `/api/themes/${st.id}/questions`, body("standard", {})), 422);
+  err(await api("POST", `/api/themes/${st.id}/questions`, body("options", { options: four.options.slice(0, 3) })), 422);
+  err(await api("POST", `/api/themes/${st.id}/questions`, body("options", { options: four.options.map((o) => ({ ...o, isCorrect: true })) })), 422);
+  NS.superQ = ok(await api("POST", `/api/themes/${st.id}/questions`, body("options", four)), 201);
+  err(await api("POST", `/api/themes/${st.id}/questions`, body("options", four)), 422); // второй нельзя
+  err(await api("PATCH", `/api/questions/${NS.superQ.id}`, { kind: "standard", settings: {} }), 422);
+
+  const vid = ok(await upload(fakeMp4(), "p.mp4", "video/mp4"), 201);
+  NS.media = vid.id;
+  const cat = ok(await api("POST", `/api/games/${ns.id}/punishment-categories`, { title: "Пельмени" }), 201);
+  NS.p1 = ok(await api("POST", `/api/punishment-categories/${cat.id}/punishments`, { price: 100, title: "Секрет-сто", description: "тайна" }), 201);
+  NS.p2 = ok(await api("POST", `/api/punishment-categories/${cat.id}/punishments`, { price: 500, title: "Секрет-пятьсот", mediaId: vid.id }), 201);
+  err(await api("POST", `/api/punishment-categories/${cat.id}/punishments`, { price: 0, title: "x" }), 422);
+  err(await api("POST", `/api/punishment-categories/${cat.id}/punishments`, { price: 5, title: "x", mediaId: "00000000-0000-4000-8000-000000000000" }), 422, "MEDIA_NOT_FOUND");
+  const patched = ok(await api("PATCH", `/api/punishments/${NS.p2.id}`, { title: "Пятьсот" }));
+  assert.equal(patched.mediaId, vid.id); // PATCH не сбросил медиа
+  err(await api("DELETE", `/api/media/${vid.id}`), 409, "MEDIA_IN_USE");
+  ok(await api("PUT", `/api/punishment-categories/${cat.id}/punishments/order`, { ids: [NS.p2.id, NS.p1.id] }));
+  NS.sp = ok(await api("POST", `/api/games/${ns.id}/super-punishments`, { title: "Суперсекрет", price: 700 }), 201);
+  ok(await api("POST", `/api/games/${ns.id}/super-punishments`, { title: "Без очков" }), 201);
+  err(await api("POST", `/api/games/${ns.id}/super-punishments`, { title: "x" }, hostToken), 403);
+  for (let i = 0; i < 5; i++) ok(await api("POST", `/api/games/${ns.id}/punishment-categories`, { title: `к${i}` }), 201);
+  err(await api("POST", `/api/games/${ns.id}/punishment-categories`, { title: "седьмая" }), 422);
+
+  const full = ok(await api("GET", `/api/games/${ns.id}`));
+  assert.equal(full.punishmentCategories.length, 6);
+  assert.deepEqual(full.punishmentCategories[0].punishments.map((x: any) => x.price), [500, 100]);
+  assert.equal(full.superPunishments.length, 2);
+  const copy = ok(await api("POST", `/api/games/${ns.id}/duplicate`), 201);
+  assert.equal(copy.kind, "na_slabo");
+  assert.equal(copy.punishmentCategories[0].punishments.length, 2);
+  assert.equal(copy.superPunishments.length, 2);
+  ok(await api("DELETE", `/api/games/${copy.id}`));
+});
+
+t("«На слабо»: ход игры через API — наказания, очки punishment, back, камбэк, супераунд", async () => {
+  const player = ok(await api("POST", "/api/participants", { name: "Смельчак", defaultStartScore: 100 }), 201);
+  const session = ok(await api("POST", "/api/sessions", { gameId: ns.id, participantIds: [player.id] }, hostToken), 201);
+  sid = session.session.id;
+  ok(await cmd("start")); ok(await cmd("next_round")); ok(await cmd("show_board"));
+  err(await api("PATCH", `/api/punishments/${NS.p1.id}`, { title: "нельзя" }), 409, "GAME_IN_USE");
+  ok(await cmd("open_question", { questionId: NS.q500.id }));
+  const before = strip(await snap());
+  let s = ok(await cmd("open_punishments", { participantId: player.id }));
+  assert.equal(s.status, "punishment_board");
+  assert.equal(s.suggestedPunishmentPrice, 500);
+  assert.equal(s.punishments.categories[0].cells[0].punishment.title, "Пятьсот");
+  err(await cmd("next_round"), 409, "INVALID_TRANSITION");
+
+  // экран по WebSocket не видит названий на поле
+  const screen = await connect(`${wsBase}/ws/sessions/${sid}?role=screen&token=${session.screenToken}`);
+  await waitFor(() => screen.messages.length > 0);
+  assert.equal(screen.messages[0].payload.status, "punishment_board");
+  assert.ok(!JSON.stringify(screen.messages[0].payload).includes("Пятьсот"));
+  assert.ok(!JSON.stringify(screen.messages[0].payload).includes("тайна"));
+
+  s = ok(await cmd("open_punishment", { punishmentId: NS.p2.id }));
+  assert.equal(s.punishment.pointsIfDone, 500);
+  assert.ok(s.media[NS.media]);
+  await waitFor(() => screen.messages.length > 1);
+  assert.equal(screen.messages[1].payload.punishment.title, "Пятьсот");
+  screen.ws.close();
+
+  const ev = ok(await api("POST", `/api/sessions/${sid}/scores`, { participantId: player.id, kind: "punishment", delta: 500, punishmentId: NS.p2.id }, hostToken), 201).event;
+  assert.equal(ev.punishmentId, NS.p2.id);
+  assert.equal((await snap()).players[0].score, 600);
+  err(await api("POST", `/api/sessions/${sid}/scores`, { participantId: player.id, kind: "punishment", delta: 5, punishmentId: "00000000-0000-4000-8000-000000000000" }, hostToken), 422);
+  assert.ok(ok(await api("GET", `/api/sessions/${sid}/scores`, undefined, hostToken)).items.some((e: any) => e.punishmentId === NS.p2.id));
+  ok(await api("POST", `/api/sessions/${sid}/scores/${ev.id}/void`, undefined, hostToken));
+  assert.equal((await snap()).players[0].score, 100);
+
+  // back: void, очки, карточка, поле наказаний — назад к открытому вопросу
+  for (let i = 0; i < 4; i++) ok(await cmd("back"));
+  assert.deepEqual(strip(await snap()), before);
+  ok(await cmd("open_punishments", { participantId: player.id }));
+  ok(await cmd("open_punishment", { punishmentId: NS.p2.id })); // после back снова не сыграно
+  ok(await cmd("show_board"));
+
+  // камбэк
+  err(await cmd("restore_question", { questionId: NS.q100.id }), 409, "NOT_PLAYED");
+  s = ok(await cmd("restore_question", { questionId: NS.q500.id }));
+  assert.equal(s.board.themes[0].cells.find((c: any) => c.questionId === NS.q500.id).played, false);
+  s = ok(await cmd("restore_punishment", { punishmentId: NS.p2.id }));
+  s = ok(await cmd("back"));
+  err(await cmd("open_question", { questionId: NS.q100.id, }, 0), 409, "VERSION_MISMATCH");
+  ok(await cmd("restore_punishment", { punishmentId: NS.p2.id }));
+
+  // супераунд
+  ok(await cmd("next_round")); ok(await cmd("show_board"));
+  s = ok(await cmd("open_question", { questionId: NS.superQ.id }));
+  assert.equal(s.question.phase, "play");
+  assert.equal(s.round.type, "super");
+  assert.equal(s.superPunishments.length, 2);
+  err(await cmd("open_punishments"), 409, "INVALID_TRANSITION");
+  s = ok(await cmd("open_super_punishment", { punishmentId: NS.sp.id }));
+  assert.equal(s.punishment.kind, "super");
+  assert.equal(s.punishment.pointsIfDone, 700);
+  s = ok(await cmd("show_board"));
+  assert.equal(s.punishment, null);
+  ok(await cmd("finish"));
+});
+
+t("OpenAPI: команды, статусы, kind и пути «На слабо»", async () => {
+  const spec = app.swagger();
+  const paths = Object.keys(spec.paths);
+  for (const p of ["/api/games/{id}/punishment-categories", "/api/punishment-categories/{id}/punishments", "/api/punishments/{id}", "/api/games/{id}/super-punishments", "/api/super-punishments/{id}"]) {
+    assert.ok(paths.includes(p), `нет пути ${p}`);
+  }
+  const text = JSON.stringify(spec);
+  for (const needle of ["open_punishments", "open_super_punishment", "restore_question", "punishment_board", "na_slabo", "suggestedPunishmentPrice"]) {
+    assert.ok(text.includes(needle), `в OpenAPI нет ${needle}`);
+  }
 });

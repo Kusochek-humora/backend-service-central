@@ -6,13 +6,14 @@ import {
   GameModel,
   RoundModel,
   currentRound,
+  findPunishment,
   findQuestion,
   nextRoundOf,
   questionPoints,
   questionView,
 } from "./engine";
 import { Block, Role, SessionStatus } from "./kinds/types";
-import { computeFinalists, finalRoundSettings } from "./rounds";
+import { RoundType, computeFinalists, finalRoundSettings } from "./rounds";
 import { collectMediaIds } from "./mediaIds";
 
 export type SnapshotRole = Role;
@@ -49,7 +50,7 @@ export interface SessionSnapshot {
   hostName: string | null;
   round: {
     id: string; title: string; description: string; order: number; total: number;
-    type: "standard" | "final"; settings: Record<string, unknown>;
+    type: RoundType; settings: Record<string, unknown>;
   } | null;
   board: {
     themes: {
@@ -75,6 +76,22 @@ export interface SessionSnapshot {
     pointsIfWrong?: number;
     comment?: string;
   } | null;
+  /** «На слабо»: поле наказаний в статусах punishment_board и punishment_shown */
+  punishments: {
+    categories: { id: string; title: string;
+      cells: { punishmentId: string; price: number; played: boolean; punishment?: { title: string; description: string } }[] }[];
+  } | null;
+  /** карточка наказания, только в punishment_shown */
+  punishment: {
+    id: string; kind: "regular" | "super"; title: string; description: string; price: number | null;
+    participantId: string | null; forQuestionId: string | null; mediaId?: string;
+    /** только host: очки за выполнение */
+    pointsIfDone?: number | null;
+  } | null;
+  /** только host: цена вопроса, за который наказывают */
+  suggestedPunishmentPrice?: number;
+  /** только host, раунд super */
+  superPunishments?: { id: string; title: string; description: string; played: boolean }[];
   /** раунд final: выбранные финалисты (null — ещё не выбраны) */
   finalists: string[] | null;
   /** только host, раунд final, пока финалисты не выбраны: кого предлагает правило */
@@ -109,6 +126,22 @@ function buildBoard(round: RoundModel, s: EngineState, role: Role): NonNullable<
   };
 }
 
+function buildPunishmentBoard(game: GameModel, s: EngineState, role: Role): NonNullable<SessionSnapshot["punishments"]> {
+  return {
+    categories: (game.punishmentCategories ?? []).map((c) => ({
+      id: c.id,
+      title: c.title,
+      cells: c.punishments.map((p) => ({
+        punishmentId: p.id,
+        price: p.price,
+        played: s.playedPunishments.includes(p.id),
+        // названия и описания экран не видит, пока карточка не открыта
+        ...(role === "host" ? { punishment: { title: p.title, description: p.description } } : {}),
+      })),
+    })),
+  };
+}
+
 export function buildSnapshot(input: SnapshotInput, role: Role): SessionSnapshot {
   const { state, game } = input;
   const round = currentRound(state, game);
@@ -132,6 +165,8 @@ export function buildSnapshot(input: SnapshotInput, role: Role): SessionSnapshot
   }
 
   const isFinal = round?.type === "final";
+  const inPunishment = state.status === "punishment_board" || state.status === "punishment_shown";
+  const card = state.status === "punishment_shown" && state.punishment ? findPunishment(game, state.punishment) : null;
   const snapshot: SessionSnapshot = {
     sessionId: input.sessionId,
     version: input.version,
@@ -144,6 +179,20 @@ export function buildSnapshot(input: SnapshotInput, role: Role): SessionSnapshot
       : null,
     board: round && BOARD_STATUSES.includes(state.status) ? buildBoard(round, state, role) : null,
     question,
+    punishments: inPunishment ? buildPunishmentBoard(game, state, role) : null,
+    punishment: card
+      ? {
+          id: card.id,
+          kind: state.punishment!.kind,
+          title: card.title,
+          description: card.description,
+          price: card.price,
+          participantId: state.punishment!.participantId,
+          forQuestionId: state.punishment!.forQuestionId,
+          ...(card.mediaId ? { mediaId: card.mediaId } : {}),
+          ...(role === "host" ? { pointsIfDone: card.price } : {}),
+        }
+      : null,
     finalists: isFinal ? state.roundState.finalists : null,
     activeParticipantId: state.activeParticipantId,
     players: input.players,
@@ -152,6 +201,15 @@ export function buildSnapshot(input: SnapshotInput, role: Role): SessionSnapshot
 
   if (role === "host") {
     snapshot.canBack = input.canBack;
+    if (inPunishment) {
+      const forQuestion = findQuestion(game, state.punishment?.forQuestionId ?? null);
+      if (forQuestion) snapshot.suggestedPunishmentPrice = forQuestion.question.price;
+    }
+    if (round?.type === "super") {
+      snapshot.superPunishments = (game.superPunishments ?? []).map((p) => ({
+        id: p.id, title: p.title, description: p.description, played: state.playedPunishments.includes(p.id),
+      }));
+    }
     snapshot.nextRoundAvailable = state.status !== "finished" && nextRoundOf(state, game) !== null;
     if (isFinal && !state.roundState.finalists) {
       snapshot.suggestedFinalists = computeFinalists(
@@ -162,7 +220,7 @@ export function buildSnapshot(input: SnapshotInput, role: Role): SessionSnapshot
   }
 
   // словарь файлов: только те mediaId, что реально попали в снимок
-  for (const id of collectMediaIds(snapshot.question, snapshot.board)) {
+  for (const id of collectMediaIds(snapshot.question, snapshot.board, snapshot.punishment)) {
     const m = input.mediaById.get(id);
     if (m) snapshot.media[id] = m;
   }

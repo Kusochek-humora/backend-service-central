@@ -9,6 +9,7 @@ import {
   QuizSession,
   QuizSessionHistory,
   QuizSessionParticipant,
+  QuizSessionPlayedPunishment,
   QuizSessionPlayedQuestion,
   QuizSessionQuestionState,
 } from "../../db/entities/quiz/quiz.entity";
@@ -32,7 +33,14 @@ async function loadEngineState(em: EntityManager, s: QuizSession): Promise<Engin
     roundState: s.roundState,
     questionStates: Object.fromEntries(states.map((r) => [r.questionId, r.state])),
     played: played.map((p) => p.questionId),
+    punishment: s.punishment ?? null,
+    playedPunishments: (await em.find(QuizSessionPlayedPunishment, { where: { sessionId: s.id } })).map((p) => p.punishmentId),
   };
+}
+
+async function replacePlayedPunishments(em: EntityManager, sessionId: string, ids: string[]) {
+  await em.delete(QuizSessionPlayedPunishment, { sessionId });
+  if (ids.length) await em.insert(QuizSessionPlayedPunishment, ids.map((punishmentId) => ({ sessionId, punishmentId })));
 }
 
 async function persistEngineState(em: EntityManager, s: QuizSession, st: EngineState) {
@@ -42,7 +50,9 @@ async function persistEngineState(em: EntityManager, s: QuizSession, st: EngineS
   s.activeParticipantId = st.activeParticipantId;
   s.timerEndsAt = st.timerEndsAt ? new Date(st.timerEndsAt) : null;
   s.roundState = st.roundState;
+  s.punishment = st.punishment;
   await replaceQuestionStates(em, s.id, st.questionStates, st.played);
+  await replacePlayedPunishments(em, s.id, st.playedPunishments);
 }
 
 async function replaceQuestionStates(em: EntityManager, sessionId: string, states: Record<string, any>, played: string[]) {
@@ -82,7 +92,10 @@ async function loadMediaMap(em: EntityManager, gameId: string, sessionId: string
      WHERE m.id IN (
        SELECT qm."mediaId" FROM quiz_question_media qm
        JOIN quiz_questions q ON q.id = qm."questionId" JOIN quiz_themes t ON t.id = q."themeId" JOIN quiz_rounds r ON r.id = t."roundId"
-       WHERE r."gameId" = $1)`,
+       WHERE r."gameId" = $1)
+     OR m.id IN (
+       SELECT p."mediaId" FROM quiz_punishments p JOIN quiz_punishment_categories c ON c.id = p."categoryId" WHERE c."gameId" = $1
+       UNION SELECT "mediaId" FROM quiz_super_punishments WHERE "gameId" = $1)`,
     [gameId],
   );
   void sessionId;
@@ -118,6 +131,9 @@ interface Captured {
   played: string[];
   participants: { participantId: string; order: number; startScore: number }[];
   scores: { ids: string[]; voided: string[] };
+  /** отсутствуют в записях истории, сделанных до «На слабо» */
+  punishment?: QuizSession["punishment"];
+  playedPunishments?: string[];
 }
 
 /** Всё изменяемое состояние сессии (кроме самого журнала очков: его возвращает void) */
@@ -134,6 +150,8 @@ async function capture(em: EntityManager, s: QuizSession): Promise<Captured> {
     played: st.played,
     participants: participants.map((p) => ({ participantId: p.participantId, order: p.order, startScore: p.startScore })),
     scores: { ids: events.map((e) => e.id), voided: events.filter((e) => e.voided).map((e) => e.id) },
+    punishment: st.punishment,
+    playedPunishments: st.playedPunishments,
   };
 }
 
@@ -148,6 +166,8 @@ async function restore(em: EntityManager, s: QuizSession, c: Captured) {
   if (s.status !== "finished") s.finishedAt = null;
   if (s.status === "idle") s.startedAt = null;
   await replaceQuestionStates(em, s.id, c.questionStates, c.played);
+  s.punishment = c.punishment ?? null;
+  await replacePlayedPunishments(em, s.id, c.playedPunishments ?? []);
 
   const keep = new Set(c.participants.map((p) => p.participantId));
   const current = await em.find(QuizSessionParticipant, { where: { sessionId: s.id } });
@@ -203,6 +223,7 @@ async function mutate<T>(
 const ERROR_STATUS: Record<EngineErrorCode, number> = {
   INVALID_TRANSITION: 409, VALIDATION_ERROR: 422, NO_MORE_ROUNDS: 409, NO_ROUNDS: 409, ALREADY_PLAYED: 409,
   QUESTION_NOT_FOUND: 422, PARTICIPANT_NOT_FOUND: 422, NO_TIMER: 409, NOT_READY: 409, NO_FINALISTS: 409,
+  NOT_PLAYED: 409, PUNISHMENT_NOT_FOUND: 422, NO_MORE_PUNISHMENTS: 409,
 };
 
 export async function executeCommand(sessionId: string, command: EngineCommand, expectedVersion?: number) {
@@ -245,6 +266,7 @@ export interface ScoreInput {
   delta: number;
   reason?: string | null;
   questionId?: string | null;
+  punishmentId?: string | null;
   expectedVersion?: number;
 }
 
@@ -258,9 +280,17 @@ export async function addScore(sessionId: string, input: ScoreInput, userId: str
   if (!Number.isInteger(input.delta) || input.delta === 0) throw validationError("delta должна быть целым числом, не равным 0");
   const { result, snapshots } = await mutate(sessionId, input.expectedVersion, "score", async (_s, em) => {
     await requireMember(em, sessionId, input.participantId);
+    if (input.punishmentId) {
+      const [{ n }] = await em.query(
+        `SELECT (SELECT COUNT(*) FROM quiz_punishments p JOIN quiz_punishment_categories c ON c.id = p."categoryId" WHERE p.id = $1 AND c."gameId" = $2)
+              + (SELECT COUNT(*) FROM quiz_super_punishments WHERE id = $1 AND "gameId" = $2) AS n`,
+        [input.punishmentId, _s.gameId],
+      );
+      if (Number(n) === 0) throw validationError("Наказание не найдено в игре этой сессии");
+    }
     const event = await em.save(QuizScoreEvent, em.create(QuizScoreEvent, {
       sessionId, participantId: input.participantId, kind: input.kind, delta: input.delta,
-      reason: input.reason ?? null, questionId: input.questionId ?? null, createdBy: userId,
+      reason: input.reason ?? null, questionId: input.questionId ?? null, punishmentId: input.punishmentId ?? null, createdBy: userId,
     }));
     return { result: event };
   });

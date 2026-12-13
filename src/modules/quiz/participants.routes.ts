@@ -5,7 +5,7 @@ import { QuizMedia, QuizParticipant } from "../../db/entities/quiz/quiz.entity";
 import { QuizAuth } from "./auth";
 import { ApiError, bearerAuth, idParams, mediaUrl, notFound, pageParams, paginationQuery } from "./common";
 import { requireImage } from "./media.service";
-import { docSchema, parseWith, skipAjv } from "./validation";
+import { docSchema, parseWith, patchWith, skipAjv } from "./validation";
 
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Цвет в формате #RRGGBB");
 const createInput = z.object({
@@ -60,7 +60,7 @@ export async function quizParticipantsRoutes(app: FastifyInstance, auth: QuizAut
     const { id } = request.params as { id: string };
     const p = await Participants().findOneBy({ id });
     if (!p) throw notFound("Участник");
-    const body = parseWith(patchInput, request.body);
+    const body = patchWith(createInput, request.body);
     if (body.photoMediaId !== undefined) {
       await requireImage(body.photoMediaId);
       p.photoMediaId = body.photoMediaId;

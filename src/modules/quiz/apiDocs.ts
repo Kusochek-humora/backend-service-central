@@ -33,7 +33,7 @@ export const snapshotSchema = {
   properties: {
     sessionId: uuid,
     version: { type: "integer" },
-    status: { type: "string", enum: ["idle", "intro", "round_intro", "board", "question_shown", "timer_running", "answer_revealed", "finished"] },
+    status: { type: "string", enum: ["idle", "intro", "round_intro", "board", "question_shown", "timer_running", "answer_revealed", "punishment_board", "punishment_shown", "finished"] },
     serverTime: { type: "string", format: "date-time" },
     timerEndsAt: nullable({ type: "string", format: "date-time" }),
     hostName: nullable({ type: "string" }),
@@ -41,7 +41,7 @@ export const snapshotSchema = {
       type: "object",
       properties: {
         id: uuid, title: { type: "string" }, description: { type: "string" }, order: { type: "integer" }, total: { type: "integer" },
-        type: { type: "string", enum: ["standard", "final"] }, settings: { type: "object", additionalProperties: true },
+        type: { type: "string", enum: ["standard", "final", "super"] }, settings: { type: "object", additionalProperties: true },
       },
     }),
     board: nullable({
@@ -82,6 +82,45 @@ export const snapshotSchema = {
         comment: { type: "string", description: "только host" },
       },
     }),
+    punishments: nullable({
+      type: "object",
+      description: "«На слабо»: только в punishment_board и punishment_shown",
+      properties: {
+        categories: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: uuid, title: { type: "string" },
+              cells: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    punishmentId: uuid, price: { type: "integer" }, played: { type: "boolean" },
+                    punishment: { type: "object", description: "только host", properties: { title: { type: "string" }, description: { type: "string" } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    }),
+    punishment: nullable({
+      type: "object",
+      description: "«На слабо»: открытая карточка, только в punishment_shown",
+      properties: {
+        id: uuid, kind: { type: "string", enum: ["regular", "super"] }, title: { type: "string" }, description: { type: "string" },
+        price: nullable({ type: "integer" }), participantId: nullable(uuid), forQuestionId: nullable(uuid), mediaId: uuid,
+        pointsIfDone: nullable({ type: "integer", description: "только host" }),
+      },
+    }),
+    suggestedPunishmentPrice: { type: "integer", description: "только host" },
+    superPunishments: {
+      type: "array", description: "только host, раунд super",
+      items: { type: "object", properties: { id: uuid, title: { type: "string" }, description: { type: "string" }, played: { type: "boolean" } } },
+    },
     finalists: nullable({ type: "array", items: uuid }),
     suggestedFinalists: { type: "array", items: uuid, description: "только host" },
     activeParticipantId: nullable(uuid),
@@ -96,6 +135,11 @@ export const snapshotSchema = {
 const PAYLOADS: Record<string, Record<string, any>> = {
   open_question: { type: "object", required: ["questionId"], properties: { questionId: uuid } },
   goto_round: { type: "object", required: ["roundId"], properties: { roundId: uuid } },
+  open_punishments: { type: "object", properties: { participantId: uuid } },
+  open_punishment: { type: "object", required: ["punishmentId"], properties: { punishmentId: uuid } },
+  open_super_punishment: { type: "object", properties: { punishmentId: uuid } },
+  restore_question: { type: "object", required: ["questionId"], properties: { questionId: uuid } },
+  restore_punishment: { type: "object", required: ["punishmentId"], properties: { punishmentId: uuid } },
   set_active: { type: "object", required: ["participantId"], properties: { participantId: nullable(uuid) } },
   select_finalists: { type: "object", required: ["participantIds"], properties: { participantIds: { type: "array", items: uuid } } },
   eliminate_theme: { type: "object", required: ["themeId"], properties: { themeId: uuid } },
@@ -128,6 +172,11 @@ const COMMANDS: { type: string; description: string }[] = [
   { type: "reveal_letter", description: "механика word_guess" },
   { type: "select_finalists", description: "round_intro, board; раунд final" },
   { type: "eliminate_theme", description: "board; раунд final, режим elimination" },
+  { type: "open_punishments", description: "«На слабо»: question_shown, timer_running, answer_revealed (раунд не super) → punishment_board" },
+  { type: "open_punishment", description: "punishment_board → punishment_shown; 409 ALREADY_PLAYED, если наказание уже было" },
+  { type: "open_super_punishment", description: "раунд super: question_shown, timer_running, answer_revealed → punishment_shown; без punishmentId — случайное; 409 NO_MORE_PUNISHMENTS" },
+  { type: "restore_question", description: "камбэк: board, round_intro; снимает пометку «сыгран» (409 NOT_PLAYED)" },
+  { type: "restore_punishment", description: "board, punishment_board; снимает пометку «сыграно» у наказания (409 NOT_PLAYED)" },
 ];
 
 /** Команда: тип, payload и защита от двойного клика expectedVersion */
