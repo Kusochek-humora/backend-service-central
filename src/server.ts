@@ -48,7 +48,7 @@ const app = fastify({ logger: true, bodyLimit: 10 * 1024 * 1024, connectionTimeo
 const start = async () => {
   try {
     await app.register(cors, {
-      origin: [...(process.env.ALLOWED_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean), "http://localhost:5174", /* TODO: временно, фронт квиза в разработке; убрать */ "https://test-standup.ru", "https://kusochek-humora.github.io",  "https://public-website-central.vercel.app", "https://standupclub.kz", "https://www.standupclub.kz", "https://alemfest.kz", "https://www.alemfest.kz"],
+      origin: [...(process.env.ALLOWED_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean), "http://localhost:5174", /* TODO: временно, фронт квиза в разработке; убрать */ "https://test-standup.ru", "https://kusochek-humora.github.io", "https://dist-one-wine-ybufsdamuj.vercel.app",  "https://public-website-central.vercel.app", "https://standupclub.kz", "https://www.standupclub.kz", "https://alemfest.kz", "https://www.alemfest.kz"],
       methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
       allowedHeaders: ["Content-type", "Authorization"],
     });

@@ -145,6 +145,8 @@ export class QuizQuestion {
   @Column({ type: "int" }) price!: number;
   @Column({ type: "varchar", default: "standard" }) kind!: string;
   @Column({ type: "jsonb", default: () => "'{}'" }) settings!: Record<string, unknown>;
+  /** название вопроса: экран видит его только у открытого вопроса */
+  @Column({ type: "varchar", default: "" }) title!: string;
   /** блоки вопроса: { type: text|image|audio|video, text?, mediaId? }[] */
   @Column({ type: "jsonb", default: () => "'[]'" }) content!: unknown[];
   @Column({ type: "jsonb", default: () => "'[]'" }) answerContent!: unknown[];

@@ -38,6 +38,7 @@ export interface QuestionModel {
   content: Block[];
   answerContent: Block[];
   comment: string;
+  title?: string;
   timeLimitSec: number | null;
 }
 

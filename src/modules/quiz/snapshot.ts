@@ -59,11 +59,11 @@ export interface SessionSnapshot {
       eliminated?: boolean;
       cells: { questionId: string; price: number; played: boolean;
         /** только host: что откроется */
-        question?: { kind: string; content: Block[]; answerContent: Block[]; comment: string } }[];
+        question?: { kind: string; title: string; content: Block[]; answerContent: Block[]; comment: string } }[];
     }[];
   } | null;
   question: {
-    id: string; kind: string; price: number; timeLimitSec: number | null; themeId: string; themeTitle: string;
+    id: string; kind: string; title: string; price: number; timeLimitSec: number | null; themeId: string; themeTitle: string;
     phase: "prepare" | "play";
     /** блоки вопроса; в фазе prepare для screen пусто */
     content: Block[];
@@ -120,7 +120,7 @@ function buildBoard(round: RoundModel, s: EngineState, role: Role): NonNullable<
         questionId: q.id,
         price: q.price,
         played: s.played.includes(q.id),
-        ...(role === "host" ? { question: { kind: q.kind, content: q.content, answerContent: q.answerContent, comment: q.comment } } : {}),
+        ...(role === "host" ? { question: { kind: q.kind, title: q.title ?? "", content: q.content, answerContent: q.answerContent, comment: q.comment } } : {}),
       })),
     })),
   };
@@ -155,7 +155,7 @@ export function buildSnapshot(input: SnapshotInput, role: Role): SessionSnapshot
     const phase = qs.phase as "prepare" | "play";
     const points = host ? questionPoints(qRound, q, qs, state) : null;
     question = {
-      id: q.id, kind: q.kind, price: q.price, timeLimitSec: q.timeLimitSec,
+      id: q.id, kind: q.kind, title: q.title ?? "", price: q.price, timeLimitSec: q.timeLimitSec,
       themeId: theme.id, themeTitle: theme.title, phase,
       content: !host && phase === "prepare" ? [] : q.content,
       view: questionView(qRound, q, qs, state, role),

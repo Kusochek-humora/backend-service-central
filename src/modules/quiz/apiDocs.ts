@@ -59,7 +59,7 @@ export const snapshotSchema = {
                   type: "object",
                   properties: {
                     questionId: uuid, price: { type: "integer" }, played: { type: "boolean" },
-                    question: { type: "object", additionalProperties: true, description: "только host: { kind, content, answerContent, comment }" },
+                    question: { type: "object", additionalProperties: true, description: "только host: { kind, title, content, answerContent, comment }" },
                   },
                 },
               },
@@ -71,7 +71,7 @@ export const snapshotSchema = {
     question: nullable({
       type: "object",
       properties: {
-        id: uuid, kind: { type: "string" }, price: { type: "integer" }, timeLimitSec: nullable({ type: "integer" }),
+        id: uuid, kind: { type: "string" }, title: { type: "string", description: "название вопроса, может быть пустым" }, price: { type: "integer" }, timeLimitSec: nullable({ type: "integer" }),
         themeId: uuid, themeTitle: { type: "string" },
         phase: { type: "string", enum: ["prepare", "play"] },
         content: { ...blocks, description: "в фазе prepare для screen пусто" },

@@ -112,7 +112,7 @@
 
 ```
 game { id, title, description, rounds[ { id, order, title, description, type, settings,
-  themes[ { id, order, title, questions[ { id, price, kind, settings, content, answerContent, comment, timeLimitSec } ] } ] } ] }
+  themes[ { id, order, title, questions[ { id, price, title, kind, settings, content, answerContent, comment, timeLimitSec } ] } ] } ] }
 ```
 
 Вопросы внутри темы **отсортированы по цене по возрастанию**.
@@ -142,6 +142,7 @@ game { id, title, description, rounds[ { id, order, title, description, type, se
 | Поле | |
 |---|---|
 | `price` | целое > 0 |
+| `title` | название вопроса, до 200 символов, по умолчанию пустое. Пульт видит его сразу, экран только после открытия вопроса |
 | `kind` | механика (раздел 6), по умолчанию `standard` |
 | `settings` | зависит от `kind`; валидируется схемой механики, значения по умолчанию подставляются |
 | `content` | **блоки вопроса**, минимум один |
@@ -287,7 +288,7 @@ idle → intro → round_intro → board → question_shown → timer_running �
   sessionId, version, status, serverTime, timerEndsAt, hostName,
   round: { id, title, description, order, total, type, settings } | null,
   board: { themes: [{ id, title, eliminated?, cells: [{ questionId, price, played, question? }] }] } | null,
-  question: { id, kind, price, timeLimitSec, themeId, themeTitle, phase, content, view,
+  question: { id, kind, title, price, timeLimitSec, themeId, themeTitle, phase, content, view,
               answerContent?, pointsIfCorrect?, pointsIfWrong?, comment? } | null,
   finalists: string[] | null,          // только раунд final
   activeParticipantId: string | null,  // подсветить рамкой
@@ -307,7 +308,7 @@ idle → intro → round_intro → board → question_shown → timer_running �
 | ответ механики в `view` | только при `answer_revealed` | всегда |
 | `comment` | **никогда** | всегда |
 | `content` в фазе `prepare` | пусто | есть |
-| ячейки сетки | цена и `played` | + `question: { kind, content, answerContent, comment }` |
+| ячейки сетки | цена и `played` | + `question: { kind, title, content, answerContent, comment }` |
 | `pointsIfCorrect/Wrong`, `canBack`, `nextRoundAvailable`, `suggestedFinalists` | нет | есть |
 
 ---

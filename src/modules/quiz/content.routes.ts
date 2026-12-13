@@ -56,6 +56,8 @@ const questionInput = z.object({
   kind: z.enum(KIND_NAMES as [string, ...string[]]).default("standard"),
   /** зависит от kind; схемы всех механик: GET /kinds */
   settings: z.record(z.string(), z.unknown()).default({}),
+  /** название вопроса: экран видит его после открытия, на поле только host */
+  title: z.string().max(200).default(""),
   /** блоки вопроса, минимум один: { type: text|image|audio|video, text?, mediaId? } */
   content: blocksSchema,
   /** блоки ответа, минимум один */
@@ -104,7 +106,7 @@ async function applyOrder(em: EntityManager, table: string, existingIds: string[
 }
 
 const questionDto = (q: QuizQuestion) => ({
-  id: q.id, themeId: q.themeId, order: q.order, price: q.price, kind: q.kind, settings: q.settings, content: q.content,
+  id: q.id, themeId: q.themeId, order: q.order, price: q.price, title: q.title, kind: q.kind, settings: q.settings, content: q.content,
   answerContent: q.answerContent, comment: q.comment, timeLimitSec: q.timeLimitSec,
 });
 
@@ -229,7 +231,7 @@ export async function quizContentRoutes(app: FastifyInstance, auth: QuizAuth) {
           const theme = await em.save(QuizTheme, em.create(QuizTheme, { roundId: round.id, order: t.order, title: t.title }));
           for (const q of t.questions) {
             const nq = await em.save(QuizQuestion, em.create(QuizQuestion, {
-              themeId: theme.id, order: q.order, price: q.price, kind: q.kind, settings: q.settings, content: q.content,
+              themeId: theme.id, order: q.order, price: q.price, title: q.title, kind: q.kind, settings: q.settings, content: q.content,
               answerContent: q.answerContent, comment: q.comment, timeLimitSec: q.timeLimitSec,
             }));
             await syncQuestionMedia(em, nq.id, collectMediaIds(q.content, q.answerContent, q.settings));

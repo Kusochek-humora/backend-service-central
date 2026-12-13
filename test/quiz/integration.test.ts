@@ -70,6 +70,7 @@ before(async () => {
   db = AppDataSource;
   const qr = AppDataSource.createQueryRunner();
   const { AddNaSlabo1785700000000 } = await import("../../src/db/migrations/1785700000000-AddNaSlabo");
+  const { AddQuizQuestionTitle1785750000000 } = await import("../../src/db/migrations/1785750000000-AddQuizQuestionTitle");
   for (const table of ["quiz_session_played_punishments", "quiz_super_punishments", "quiz_punishments", "quiz_punishment_categories"]) {
     await qr.query(`DROP TABLE IF EXISTS "${table}"`);
   }
@@ -77,6 +78,7 @@ before(async () => {
   await new CreateQuizTables1785400000000().up(qr);
   await new AddNaSlabo1785700000000().up(qr);
   await new AddNaSlabo1785700000000().up(qr); // повторный накат безопасен
+  await new AddQuizQuestionTitle1785750000000().up(qr);
   await qr.release();
 
   app = fastify({ logger: false, bodyLimit: 10 * 1024 * 1024, connectionTimeout: 30000, requestTimeout: 300000 });
