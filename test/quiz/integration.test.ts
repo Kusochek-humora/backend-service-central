@@ -79,6 +79,8 @@ before(async () => {
   await new AddNaSlabo1785700000000().up(qr);
   await new AddNaSlabo1785700000000().up(qr); // повторный накат безопасен
   await new AddQuizQuestionTitle1785750000000().up(qr);
+  const { AddQuizParticipantKind1785900000000 } = await import("../../src/db/migrations/1785900000000-AddQuizParticipantKind");
+  await new AddQuizParticipantKind1785900000000().up(qr);
   await qr.release();
 
   app = fastify({ logger: false, bodyLimit: 10 * 1024 * 1024, connectionTimeout: 30000, requestTimeout: 300000 });
@@ -763,7 +765,13 @@ t("«На слабо»: kind игры, наказания, раунд super и �
 });
 
 t("«На слабо»: ход игры через API — наказания, очки punishment, back, камбэк, супераунд", async () => {
-  const player = ok(await api("POST", "/api/participants", { name: "Смельчак", defaultStartScore: 100 }), 201);
+  const player = ok(await api("POST", "/api/participants", { name: "Смельчак", kind: "na_slabo", defaultStartScore: 100 }), 201);
+  // игроки у каждого шоу свои
+  const tiko = ok(await api("POST", "/api/participants", { name: "Из Тіко" }), 201);
+  assert.equal(tiko.kind, "standard");
+  err(await api("POST", "/api/sessions", { gameId: ns.id, participantIds: [tiko.id] }, hostToken), 422);
+  const list = ok(await api("GET", "/api/participants?kind=na_slabo"));
+  assert.deepEqual(list.items.map((p: any) => p.id), [player.id]);
   const session = ok(await api("POST", "/api/sessions", { gameId: ns.id, participantIds: [player.id] }, hostToken), 201);
   sid = session.session.id;
   ok(await cmd("start")); ok(await cmd("next_round")); ok(await cmd("show_board"));

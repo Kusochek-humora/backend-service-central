@@ -326,9 +326,11 @@ export async function voidScore(sessionId: string, eventId: string, expectedVers
 // ───────────────────────────── Игроки сессии ─────────────────────────────
 
 export async function addPlayer(sessionId: string, input: { participantId: string; startScore?: number }, expectedVersion?: number) {
-  const { snapshots } = await mutate(sessionId, expectedVersion, "player_add", async (_s, em) => {
+  const { snapshots } = await mutate(sessionId, expectedVersion, "player_add", async (session, em) => {
     const participant = await em.findOneBy(QuizParticipant, { id: input.participantId });
     if (!participant) throw validationError("Участник не найден");
+    const game = await em.findOneBy(QuizGame, { id: session.gameId });
+    if (game && participant.kind !== game.kind) throw validationError("Игрок из другого шоу");
     if (await em.findOneBy(QuizSessionParticipant, { sessionId, participantId: participant.id })) {
       throw new ApiError(409, "ALREADY_IN_SESSION", "Игрок уже в сессии");
     }
@@ -381,9 +383,11 @@ export async function createSession(input: { gameId: string; participantIds: str
   const unique = [...new Set(input.participantIds)];
   if (unique.length !== input.participantIds.length) throw validationError("participantIds содержит повторы");
   return AppDataSource.transaction(async (em) => {
-    if (!(await em.findOneBy(QuizGame, { id: input.gameId }))) throw notFound("Игра");
+    const game = await em.findOneBy(QuizGame, { id: input.gameId });
+    if (!game) throw notFound("Игра");
     const found = unique.length ? await em.find(QuizParticipant, { where: { id: In(unique) } }) : [];
     if (found.length !== unique.length) throw validationError("Некоторые участники не найдены");
+    if (found.some((p) => p.kind !== game.kind)) throw validationError("Есть игроки из другого шоу");
     const s = await em.save(QuizSession, em.create(QuizSession, {
       gameId: input.gameId, status: "idle", hostName: input.hostName ?? null, screenToken: newScreenToken(), version: 0,
     }));

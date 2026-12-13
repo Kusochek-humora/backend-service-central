@@ -8,7 +8,10 @@ import { requireImage } from "./media.service";
 import { docSchema, parseWith, patchWith, skipAjv } from "./validation";
 
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Цвет в формате #RRGGBB");
+const showKind = z.enum(["standard", "na_slabo"]);
 const createInput = z.object({
+  /** шоу игрока: у каждого шоу свой список */
+  kind: showKind.default("standard"),
   name: z.string().min(1).max(100),
   color: color.default("#888888"),
   /** фото игрока: id изображения, загруженного через POST /media */
@@ -21,7 +24,7 @@ const patchInput = createInput.partial();
 async function dto(p: QuizParticipant) {
   const photo = p.photoMediaId ? await AppDataSource.manager.findOneBy(QuizMedia, { id: p.photoMediaId }) : null;
   return {
-    id: p.id, name: p.name, color: p.color, photoMediaId: p.photoMediaId,
+    id: p.id, kind: p.kind, name: p.name, color: p.color, photoMediaId: p.photoMediaId,
     photoUrl: photo ? mediaUrl(photo.path) : null, defaultStartScore: p.defaultStartScore,
   };
 }
@@ -31,11 +34,13 @@ export async function quizParticipantsRoutes(app: FastifyInstance, auth: QuizAut
   const adminOnly = auth.guard(["admin"]);
 
   app.get("/participants", {
-    schema: { tags: ["Quiz Participants"], summary: "Список участников (admin, host)", ...bearerAuth, querystring: { type: "object", properties: paginationQuery } },
+    schema: { tags: ["Quiz Participants"], summary: "Список участников (admin, host); kind — только игроки одного шоу", ...bearerAuth,
+      querystring: { type: "object", properties: { kind: { type: "string", enum: showKind.options }, ...paginationQuery } } },
     preHandler: auth.guard(["admin", "host"]),
   }, async (request) => {
     const { limit, offset } = pageParams(request.query);
-    const [items, total] = await Participants().findAndCount({ order: { createdAt: "ASC" }, take: limit, skip: offset });
+    const { kind } = request.query as { kind?: string };
+    const [items, total] = await Participants().findAndCount({ where: kind ? { kind } : {}, order: { createdAt: "ASC" }, take: limit, skip: offset });
     return { items: await Promise.all(items.map(dto)), total };
   });
 
@@ -47,7 +52,7 @@ export async function quizParticipantsRoutes(app: FastifyInstance, auth: QuizAut
     const body = parseWith(createInput, request.body);
     await requireImage(body.photoMediaId);
     const p = await Participants().save(Participants().create({
-      name: body.name, color: body.color, photoMediaId: body.photoMediaId ?? null, defaultStartScore: body.defaultStartScore,
+      kind: body.kind, name: body.name, color: body.color, photoMediaId: body.photoMediaId ?? null, defaultStartScore: body.defaultStartScore,
     }));
     return reply.status(201).send(await dto(p));
   });
@@ -64,6 +69,11 @@ export async function quizParticipantsRoutes(app: FastifyInstance, auth: QuizAut
     if (body.photoMediaId !== undefined) {
       await requireImage(body.photoMediaId);
       p.photoMediaId = body.photoMediaId;
+    }
+    if (body.kind !== undefined && body.kind !== p.kind) {
+      const [{ n }] = await AppDataSource.query(`SELECT COUNT(*)::int AS n FROM quiz_session_participants WHERE "participantId" = $1`, [id]);
+      if (n > 0) throw new ApiError(409, "PARTICIPANT_IN_USE", "Игрок есть в сессиях игр, сменить шоу нельзя");
+      p.kind = body.kind;
     }
     if (body.name !== undefined) p.name = body.name;
     if (body.color !== undefined) p.color = body.color;

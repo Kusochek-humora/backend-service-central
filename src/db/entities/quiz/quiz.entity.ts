@@ -166,6 +166,8 @@ export class QuizQuestionMedia {
 @Entity("quiz_participants")
 export class QuizParticipant {
   @PrimaryGeneratedColumn("uuid") id!: string;
+  /** шоу игрока: standard («Тіко») или na_slabo; в сессию другого шоу не добавляется */
+  @Column({ type: "varchar", default: "standard" }) kind!: string;
   @Column({ type: "varchar" }) name!: string;
   @Column({ type: "varchar", default: "#888888" }) color!: string;
   @Column({ type: "uuid", nullable: true }) photoMediaId!: string | null;

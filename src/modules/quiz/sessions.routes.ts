@@ -61,21 +61,22 @@ export async function quizSessionRoutes(app: FastifyInstance, auth: QuizAuth) {
   app.get("/sessions", {
     schema: {
       tags: ["Quiz Sessions"], summary: "Список сессий (история)", ...bearerAuth,
-      querystring: { type: "object", properties: { status: { type: "string" }, ...paginationQuery } },
+      querystring: { type: "object", properties: { status: { type: "string" }, kind: { type: "string", enum: ["standard", "na_slabo"] }, ...paginationQuery } },
     },
     preHandler: host,
   }, async (request) => {
-    const { status } = request.query as { status?: string };
+    const { status, kind } = request.query as { status?: string; kind?: string };
     const { limit, offset } = pageParams(request.query);
-    const params: unknown[] = [limit, offset, ...(status ? [status] : [])];
+    const filter = [status ?? null, kind ?? null];
+    const from = `FROM quiz_sessions s JOIN quiz_games g ON g.id = s."gameId"
+       WHERE ($1::text IS NULL OR s.status = $1) AND ($2::text IS NULL OR g.kind = $2)`;
     const items = await AppDataSource.query(
-      `SELECT s.id, s."gameId", g.title AS "gameTitle", s.status, s."hostName", s.version, s."startedAt", s."finishedAt", s."createdAt",
+      `SELECT s.id, s."gameId", g.title AS "gameTitle", g.kind, s.status, s."hostName", s.version, s."startedAt", s."finishedAt", s."createdAt",
               (SELECT COUNT(*) FROM quiz_session_participants sp WHERE sp."sessionId" = s.id)::int AS "playersCount"
-       FROM quiz_sessions s JOIN quiz_games g ON g.id = s."gameId" ${status ? "WHERE s.status = $3" : ""}
-       ORDER BY s."createdAt" DESC LIMIT $1 OFFSET $2`,
-      params,
+       ${from} ORDER BY s."createdAt" DESC LIMIT $3 OFFSET $4`,
+      [...filter, limit, offset],
     );
-    const [{ n }] = await AppDataSource.query(`SELECT COUNT(*)::int AS n FROM quiz_sessions s ${status ? "WHERE s.status = $1" : ""}`, status ? [status] : []);
+    const [{ n }] = await AppDataSource.query(`SELECT COUNT(*)::int AS n ${from}`, filter);
     return { items, total: n };
   });
 
